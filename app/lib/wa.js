@@ -21,6 +21,14 @@ function createWa(ctx) {
     body: { messaging_product: 'whatsapp', ...body },
   }).then((r) => r?.messages?.[0]?.id || null);
 
+  // Picture header: prefer a Meta media id (uploaded once, kept 20 days) over a link Meta must fetch from us; fall back to the link.
+  const mediaCache = new Map();
+  async function pictureHeader(link) {
+    if (!link || !ctx.uploadMedia) return link ? { link } : null;
+    const hit = mediaCache.get(link);
+    if (hit && hit.until > Date.now()) return { id: hit.id };
+    try { const id = await ctx.uploadMedia(link); mediaCache.set(link, { id, until: Date.now() + 20 * 86400000 }); return { id }; } catch (e) { console.error('picture upload failed, using link:', e.message); return { link }; }
+  }
   async function log(phone, direction, text) {
     try { await pool.query('insert into reservation_log (phone_number, direction, message_text) values ($1,$2,$3)', [phone, direction, text]); } catch (e) {}
   }
@@ -77,8 +85,12 @@ function createWa(ctx) {
       action: { name: 'flow', parameters: { flow_message_version: '3', flow_id: flowId, flow_token: token, flow_cta: cta, flow_action: 'navigate', flow_action_payload: { screen: 'RESERVE', data } } },
     };
     if (footer) interactive.footer = { text: footer };
-    if (image) interactive.header = { type: 'image', image: { link: image } };
-    const id = await graph({ to, type: 'interactive', interactive });
+    const pic = await pictureHeader(image);
+    if (pic) interactive.header = { type: 'image', image: pic };
+    let id;
+    try { id = await graph({ to, type: 'interactive', interactive }); } catch (e) {
+      if (pic && pic.id && /131053|131052|131051|media/i.test(JSON.stringify(e.body || e.message))) { mediaCache.delete(image); interactive.header = { type: 'image', image: { link: image } }; id = await graph({ to, type: 'interactive', interactive }); } else throw e;
+    }
     await log(to, 'outbound', `${body} [${cta}]`);
     return id;
   }

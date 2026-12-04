@@ -496,7 +496,21 @@ module.exports = { buildApp, http };
 if (require.main === module) {
   const env = process.env;
   const pool = new Pool({ host: env.DB_HOST || 'postgres', port: Number(env.DB_PORT || 5432), user: env.DB_USER || 'n8n', password: env.DB_PASSWORD, database: env.DB_NAME || 'bali' });
-  const app = buildApp({ pool, env, http });
+  // Upload a picture to Meta once and reuse its id, so Meta never has to download it from us at send time (that download failed and slowed replies)
+  const fsm = require('fs'); const pathm = require('path');
+  async function uploadMedia(link) {
+    const name = pathm.basename(new URL(link).pathname);
+    const file = pathm.join(__dirname, 'public', name);
+    const buf = fsm.readFileSync(file);
+    const form = new FormData();
+    form.append('messaging_product', 'whatsapp');
+    form.append('type', name.endsWith('.png') ? 'image/png' : 'image/jpeg');
+    form.append('file', new Blob([buf], { type: name.endsWith('.png') ? 'image/png' : 'image/jpeg' }), name);
+    const res = await fetch(`https://graph.facebook.com/v20.0/${env.META_PHONE_NUMBER_ID}/media`, { method: 'POST', headers: { Authorization: `Bearer ${env.META_ACCESS_TOKEN}` }, body: form, signal: AbortSignal.timeout(15000) });
+    const j = await res.json(); if (!res.ok || !j.id) throw new Error('media upload failed ' + JSON.stringify(j));
+    return j.id;
+  }
+  const app = buildApp({ pool, env, http, uploadMedia });
   const port = Number(env.PORT || 3000);
   // unpaid holds past their time are marked expired so the dashboard never shows stale "pending" rows
   setInterval(() => app.confirmations.sendDue().catch((e) => console.error('confirmation tick', e.message)), 20000);

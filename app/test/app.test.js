@@ -733,6 +733,16 @@ async function http(method, url, { body, headers } = {}) {
   const refs = (await pool.query("select ref from reservations where source = 'form' order by created_at")).rows.map((x) => x.ref).filter((x) => !x.startsWith('RM-'));
   const refsOk = refs.length > 5 && refs.every((x) => /^R-\d{3,}$/.test(x)) && refs[1] === 'R-002' && new Set(refs).size === refs.length;
   ok(refsOk, 'numbers run R-001, R-002, ... with no repeats' + (refsOk ? '' : ' (got ' + refs.join(',') + ')'));
+  { // the welcome picture is uploaded to Meta once and sent by id; if Meta rejects the id the link is used
+    const { createWa } = require('../lib/wa'); const calls = []; let uploads = 0; let rejectId = false;
+    const w = createWa({ pool, env: { META_ACCESS_TOKEN: 'x', META_PHONE_NUMBER_ID: '1' }, retryDelayMs: 1, uploadMedia: async () => { uploads++; return 'MID1'; },
+      http: async (m, u, o) => { calls.push(o.body); if (rejectId && o.body.interactive.header.image.id) { const e = new Error('x'); e.body = { error: { code: 131053 } }; throw e; } return { messages: [{ id: 'm' }] }; } });
+    const f = { image: 'https://app.test/assets/welcome-flow.jpg', body: 'b', cta: 'c', flowId: '1', token: 't', data: {} };
+    await w.sendFlow('2348012345999', f); await w.sendFlow('2348012345999', f);
+    ok(uploads === 1 && calls.length === 2 && calls.every((c) => c.interactive.header.image.id === 'MID1'), 'the picture is uploaded to Meta once and sent by id, not as a link Meta must fetch');
+    rejectId = true; calls.length = 0; await w.sendFlow('2348012345999', f);
+    ok(calls.length === 2 && calls[1].interactive.header.image.link === f.image, 'if Meta rejects the picture id the link is used');
+  }
   console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
   server.close(); await pool.end(); process.exit(fails ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(2); });
